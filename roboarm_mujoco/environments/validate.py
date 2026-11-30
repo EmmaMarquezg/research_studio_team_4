@@ -24,6 +24,10 @@ Checks (all lengths in metres):
                 down, as in roboarm) are within the arm's reach.
                 NECESSARY, NOT SUFFICIENT: it ignores obstacles and joint
                 limits. Only a planner run can show that a path exists.
+  7. home     - the arm at its home pose (HOME_CONFIG_DEG, gripper open),
+                where the robot starts, touches no layout row. Uses
+                roboarm's own arm model and collision checker (capsules);
+                circles are approximated by a polygon drawn around them.
 
 Robot dimensions come from roboarm/config.py, so the checks follow any
 change to the robot there.
@@ -42,6 +46,10 @@ except ImportError:
     if _roboarm not in sys.path:
         sys.path.insert(0, _roboarm)
 import config as rcfg  # noqa: E402  (roboarm/config.py)
+import numpy as np  # noqa: E402
+from collision import CollisionChecker  # noqa: E402  (roboarm/collision.py)
+from geometry import rect_points  # noqa: E402  (roboarm/geometry.py)
+from robot import PlanarArm  # noqa: E402  (roboarm/robot.py)
 
 try:
     from roboarm_mujoco.environments.layout import load_layout
@@ -129,6 +137,45 @@ def grasp_reachable(tcp_x, tcp_y):
     max_reach = sum(first)
     min_reach = max(0.0, 2 * max(first) - sum(first))
     return min_reach - EPS <= d <= max_reach + EPS, d, min_reach, max_reach
+
+
+# --------------------------------------------------------------------------- #
+# Home pose (uses roboarm's arm model and collision checker)
+# --------------------------------------------------------------------------- #
+CIRCLE_SIDES = 24  # polygon used for a circle in the home-pose check
+
+
+def row_polygon(r):
+    """A row as a convex polygon (counter-clockwise), as roboarm's checker needs.
+
+    A circle becomes a regular polygon drawn AROUND it (vertices slightly
+    outside the circle), so the check never misses a real contact.
+    """
+    if r["shape"] == "circle":
+        radius = r["width"] / 2 / math.cos(math.pi / CIRCLE_SIDES)
+        a = np.linspace(0, 2 * math.pi, CIRCLE_SIDES, endpoint=False)
+        return np.column_stack([r["x"] + radius * np.cos(a), r["y"] + radius * np.sin(a)])
+    return rect_points(*bounds(r))
+
+
+class _LayoutScene:
+    """The one method roboarm's CollisionChecker needs from an environment."""
+
+    def __init__(self, rows):
+        self.rows = rows
+
+    def collision_polygons(self, include_object=True):
+        polys = [(r["name"], row_polygon(r)) for r in self.rows]
+        # Named "Pedestal" so the checker skips link 1, which is bolted onto it
+        polys.append(("Pedestal", rect_points(*PEDESTAL)))
+        return polys
+
+
+def home_pose_problems(rows):
+    """Robot parts that touch a layout row at the home pose (empty list = OK)."""
+    checker = CollisionChecker(PlanarArm(), _LayoutScene(rows), gripper_closed=False, margin=0.0)
+    report = checker.report(np.radians(rcfg.HOME_CONFIG_DEG))
+    return [p for p in report["pairs"] if p != "joint limit exceeded"]
 
 
 # --------------------------------------------------------------------------- #
@@ -222,6 +269,10 @@ def check_rows(rows):
             if not ok:
                 problems.append(f"{label} pose over '{name}' is out of reach: wrist distance {d:.2f} m, "
                                 f"arm covers {lo:.2f}..{hi:.2f} m")
+
+    # 7. home pose ---------------------------------------------------------
+    for hit in home_pose_problems(rows):
+        problems.append(f"at the home pose (where the robot starts): {hit}")
     return problems
 
 

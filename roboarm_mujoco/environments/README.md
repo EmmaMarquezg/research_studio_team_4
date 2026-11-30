@@ -9,6 +9,7 @@ Run everything from the **repository root**:
 ```bash
 python -m roboarm_mujoco.environments.validate        # check every CSV here (exit code 1 on any problem)
 python -m roboarm_mujoco.environments.draw_layouts    # write previews/*.png
+python -m pytest -q roboarm_mujoco/environments       # automatic tests of the CSVs and the validator
 ```
 
 ![All layouts](previews/all_layouts.png)
@@ -22,6 +23,7 @@ python -m roboarm_mujoco.environments.draw_layouts    # write previews/*.png
 | [layout.py](layout.py) | `load_layout(path)`: the **only** CSV reader. Returns a list of dicts with keys `name, type, shape` (str) and `x, y, width, height` (float, metres). Robot and RL code must use it. |
 | [validate.py](validate.py) | Checks every CSV against the rules in section 3. |
 | [draw_layouts.py](draw_layouts.py) | Draws each CSV to `previews/<name>.png` and all of them to `previews/all_layouts.png`. |
+| [test_layouts.py](test_layouts.py) | pytest: every CSV passes the validator, `default.csv` still matches `config.py`, and the validator catches each kind of mistake. |
 | `*.csv` | The layouts (section 4). |
 | `previews/` | Generated pictures; re-run `draw_layouts` after changing a CSV. |
 
@@ -64,10 +66,11 @@ Object,box,box,-2.90,1.05,0.30,0.30
 | 4 | Box on Table A | box bottom 0–5 cm above the table top, box fully over the table |
 | 5 | Inside the workspace | x from −4.68 to 4.68 (inside roboarm's side walls), y from 0 to 6.0 (floor to ceiling) |
 | 6 | Reach | the grasp pose and the approach pose (0.35 m higher) over Table A and Table B are within the arm's reach, gripper pointing down |
+| 7 | Home pose | the arm at `HOME_CONFIG_DEG` with the gripper open (where `RobotSim` starts) touches no row. Uses roboarm's own `PlanarArm` and `CollisionChecker`; a circle is approximated by a 24-sided polygon drawn around it (slightly conservative) |
 
-Robot sizes (base, link lengths, gripper, ceiling height) are read from `roboarm/config.py`, so the checks follow changes there.
+Robot sizes (base, link lengths, gripper, home pose, ceiling height) are read from `roboarm/config.py`, so the checks follow changes there.
 
-**Limits of the validator.** Check 6 ignores obstacles and joint limits: passing it is **necessary, not sufficient**. The validator also does not check whether the arm's **home pose** hits an obstacle. Only a planner run shows that a layout can be solved (section 5).
+**Limits of the validator.** Check 6 ignores obstacles and joint limits: passing it is **necessary, not sufficient**. Only a planner run shows that a layout can be solved (section 5).
 
 ---
 
@@ -83,9 +86,12 @@ Difficulty below is measured by how many samples the built-in RRT-Connect planne
 | `one_obstacle.csv` | one ball (0.9 m) on the left, where the arm swings over to Table A | Smallest step up: one obstacle forces a detour. | easy |
 | `cluttered.csv` | 8 small pieces (boxes and circles) spread over the workspace | Many obstacles but wide gaps between them; tests many contacts rather than one tight squeeze. | easy–medium (**easier than `default` for RRT-Connect**) |
 | `default.csv` | the current scene of `roboarm/config.py` | Same scene as the 2D simulator and as `scene.default_layout()`. | medium |
-| `narrow_passage.csv` | a wall on each side with a window: 0.9 m gap on the left (y 2.05–2.95), 1.3 m on the right (y 1.70–3.00) | Narrow passages are the classic hard case for sampling planners. | hard (most samples) |
+| `narrow_passage.csv` | a wall on each side with a window: 0.9 m gap on the left (y 2.05–2.95), 1.3 m on the right (y 1.70–3.00) | Narrow passages are the classic hard case for sampling planners. | hard |
+| `cluttered_hard.csv` | 11 pieces, bigger and denser than `cluttered`, filling the upper region the arm crosses between A and B; the pick and place poses are kept free | Many obstacles that really constrain the swing from one side to the other. | hard (similar to `narrow_passage`, harder than `default`) |
 
-Proposed held-out test layouts for RL: `one_obstacle`, `cluttered`, `default`, `narrow_passage` (to confirm with the RL person).
+Proposed held-out test layouts for RL: `one_obstacle`, `cluttered`, `default`, `narrow_passage`, `cluttered_hard` (to confirm with the RL person).
+
+While designing `cluttered_hard`, a denser version (one more ball at (1.05, 4.20)) made RRT-Connect fail in 2 of 3 seeds within 15000 samples. That is too hard for a "solvable" layout, so it was not kept.
 
 ### How `default.csv` was converted from `roboarm/config.py`
 
@@ -110,6 +116,7 @@ Configuration: built-in RRT-Connect, `MAX_ITERATIONS = 15000`, `RRT_STEP_SIZE = 
 | cluttered | 3/3 | 1019 / 1379 / 1472 | 1.79 / 1.94 / 2.04 | 16.99 / 14.99 / 15.52 |
 | default | 3/3 | 4590 / 6921 / 5480 | 2.26 / 3.12 / 2.68 | 24.04 / 25.98 / 24.50 |
 | narrow_passage | 3/3 | 5036 / 7933 / 6026 | 3.27 / 3.29 / 3.21 | 21.33 / 22.91 / 23.48 |
+| cluttered_hard | 3/3 | 7527 / 4679 / 6234 | 2.57 / 2.91 / 3.56 | 25.38 / 23.11 / 22.34 |
 
 Only 3 seeds: this shows that each layout **can** be solved and gives a rough order of difficulty. It is not a benchmark. The physical execution (grasp holding, box slip) was not tested.
 
@@ -118,20 +125,22 @@ Only 3 seeds: this shows that each layout **can** be solved and gives a rough or
 ## 6. Adding a new layout
 
 1. Copy `easy.csv` and add `obstacle` rows (keep the tables and the box unless you mean to move them).
-2. `python -m roboarm_mujoco.environments.validate your_file.csv`
-3. `python -m roboarm_mujoco.environments.draw_layouts your_file.csv` and look at `previews/your_file.png`. The orange arm is the **home pose**: no obstacle may touch it.
+2. `python -m roboarm_mujoco.environments.validate your_file.csv` (this also checks the home pose).
+3. `python -m roboarm_mujoco.environments.draw_layouts your_file.csv` and look at `previews/your_file.png`. The orange arm is the **home pose**.
 4. Try a plan with the robot code (`python -m roboarm_mujoco.main --layout roboarm_mujoco/environments/your_file.csv`) before using the layout in experiments.
-5. Add a row to the table in section 4.
+5. Add a row to the table in section 4 and run `python -m pytest -q roboarm_mujoco/environments`.
 
 ---
 
 ## 7. Dependencies
 
-- `layout.py` and `validate.py`: Python standard library only (plus `roboarm/config.py`).
+- `layout.py`: Python standard library only.
+- `validate.py`: numpy, plus `roboarm/config.py`, `robot.py`, `collision.py` and `geometry.py` (imported, not copied).
+- `test_layouts.py`: pytest.
 - `draw_layouts.py`: **matplotlib** (not in `roboarm_mujoco/requirements.txt`; install with `pip install matplotlib`).
 
 ## 8. Open points
 
 - `validate.py` finds `roboarm/` through `roboarm_mujoco/paths.py` when it exists (robot-mujoco branch). Until that is merged, it uses a temporary fallback marked `TODO`.
 - Training and held-out layouts for RL are a proposal until confirmed in `rl/PROTOCOL.md`.
-- Possible addition: check the home pose against obstacles in `validate.py`.
+- The home-pose check uses roboarm's capsule model, not MuJoCo's geometry. The two agree on every case tried, but they are different models.

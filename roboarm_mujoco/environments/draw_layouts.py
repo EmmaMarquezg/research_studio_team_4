@@ -41,7 +41,7 @@ rcfg = V.rcfg  # roboarm/config.py, already imported by validate.py
 HERE = Path(__file__).resolve().parent
 OUT_DIR = HERE / "previews"
 # Easy -> hard (see README.md); other CSVs follow alphabetically
-DIFFICULTY_ORDER = ["easy", "one_obstacle", "cluttered", "default", "narrow_passage"]
+DIFFICULTY_ORDER = ["easy", "one_obstacle", "cluttered", "default", "narrow_passage", "cluttered_hard"]
 
 
 def _order(path):
